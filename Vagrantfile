@@ -1,7 +1,7 @@
 Vagrant.configure("2") do |config|
   config.vm.box = "bento/ubuntu-26.04"
-  config.vm.network "public_network", bridge: "en1"
-  config.vm.provider "virtualbox" do |vb|
+  config.vm.network "public_network"
+  config.vm.provider "vmware_desktop" do |vb|
     vb.gui = true
     vb.vmx["memsize"] = "32768"
     vb.vmx["numvcpus"] = "4"

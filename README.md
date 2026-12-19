@@ -203,6 +203,36 @@ Use this only if you don't want to run the script.
 4. Applies the network config with `netplan apply`.
 5. Installs `openssh-server` and enables it at boot.
 
-## Known issue
+## Troubleshooting (VMware on Windows)
 
-The `Vagrantfile` configures a `virtualbox` provider block, but the VM is started with `vmware_desktop`. The `vb.vmx[...]` memory, CPU and network settings are VMware options, so they won't apply until the block is changed to `config.vm.provider "vmware_desktop"`.
+### Error: "failed to load the utility service key file" (`vagrant-utility.client.crt` not found)
+
+The Vagrant VMware Utility isn't installed. There is no `vagrant-vmware-utility` service, no `C:\ProgramData\HashiCorp\vagrant-vmware-desktop\certificates` folder, and no install directory. Vagrant needs the utility to control VMware, so both `vagrant up` and `vagrant provision` fail before they reach the scripts.
+
+To fix it:
+
+1. Download the Windows `.msi` installer from https://developer.hashicorp.com/vagrant/install/vmware and run it as administrator. It installs the service and generates the certificates.
+2. Check that the service is running:
+   ```powershell
+   Get-Service *vagrant*
+   ```
+3. Check that the plugin is installed (`vagrant plugin install vagrant-vmware-desktop` if missing):
+   ```powershell
+   vagrant plugin list
+   ```
+4. Retry `vagrant up --provider=vmware_desktop`, or `vagrant provision` if the VM already exists.
+
+### Error: installer says "requires a valid installation of VMware Workstation", or `127.0.0.1:9922` connection refused
+
+VMware Workstation 26.x registers itself only in the 64-bit registry. The Vagrant VMware Utility (1.0.24) reads the 32-bit registry (`WOW6432Node`), so the installer can't find Workstation, and the service stops right after it starts. See [vagrant-vmware-desktop #177](https://github.com/hashicorp/vagrant-vmware-desktop/issues/177).
+
+`bug-fixes.ps1` copies the needed registry values to the 32-bit view, restarts the service and tests port 9922. Run it from an admin PowerShell in this folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File bug-fixes.ps1
+```
+
+- If the installer failed, run the script, then run the utility installer again.
+- Success looks like `Running` and `TcpTestSucceeded : True`.
+- Re-run the script if you change networks in VMware's Virtual Network Editor.
+- If the service still stops, check `C:\ProgramData\HashiCorp\vagrant-vmware-desktop\logs\utility.log`.
