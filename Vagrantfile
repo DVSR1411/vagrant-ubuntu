@@ -28,5 +28,5 @@ Vagrant.configure("2") do |config|
     env: { "NEW_USER" => vm_user, "NEW_PASS" => vm_pass }
   config.vm.provision "docker", type: "shell", path: "setup-docker.sh",
     env: { "DOCKER_USER" => vm_user }
-  config.vm.provision "resize-disk", type: "shell", path: "increase-disk-size.sh", run: "never"
+  config.vm.provision "resize-disk", type: "shell", path: "increase-disk-size.sh"
 end

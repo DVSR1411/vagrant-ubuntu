@@ -57,5 +57,8 @@ else
   esac
 fi
 
+# 6. Lower the root-only reserved space from 5% to 1%
+tune2fs -m 1 "$ROOT_SRC"
+
 echo "== After =="
 df -h /
