@@ -10,17 +10,19 @@ IFACE=$(ip -o link show | awk -F': ' '{print $2}' | grep -v lo | sed -n '2p')
 echo "Configuring interface: $IFACE"
 
 # 3. Write Netplan static IP (modify IP and gateway according to your actual network)
-cat <<EOF | sudo tee /etc/netplan/01-static.yaml
+# Named 99-* so it is read after Vagrant's 50-vagrant.yaml (which enables DHCP) and wins.
+sudo rm -f /etc/netplan/01-static.yaml
+cat <<EOF | sudo tee /etc/netplan/99-static.yaml
 network:
   version: 2
   renderer: networkd
   ethernets:
     $IFACE:
       addresses:
-        - 192.168.10.200/24
+        - 192.168.1.200/24
       routes:
         - to: default
-          via: 192.168.10.1
+          via: 192.168.1.1
       nameservers:
         addresses:
           - 8.8.8.8
@@ -28,7 +30,7 @@ network:
       dhcp4: no
 EOF
 
-sudo chmod 600 /etc/netplan/01-static.yaml
+sudo chmod 600 /etc/netplan/99-static.yaml
 sudo netplan apply
 
 # 4. Install openssh-server

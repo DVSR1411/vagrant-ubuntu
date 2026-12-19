@@ -6,10 +6,13 @@ Run all commands in PowerShell from this folder.
 
 | File | What it does |
 |---|---|
-| `Vagrantfile` | Describes the VM: box (base image), CPU, memory, disk, network, and which scripts run after boot. |
-| `setup.sh` | First provisioning script. Sets a static IP (`192.168.10.200`) on the second network card and installs and enables SSH. |
-| `setup-docker.sh` | Second provisioning script. Installs Docker. It runs after `setup.sh`. |
+| `Vagrantfile` | Describes the VM: box (base image), name, CPU, memory, disk, network, and which scripts run after boot. Reads your user name and password from `.env`. |
+| `.env` | Your login user for the VM (`VM_USER`) and its password (`VM_PASS`). Git ignores it, so it is never committed. |
+| `setup.sh` | First provisioning script. Sets a static IP (`192.168.1.200`) on the bridged network card and installs and enables SSH. |
+| `create-user.sh` | Second provisioning script. Creates the user from `.env` with sudo rights and turns on SSH password login. |
+| `setup-docker.sh` | Third provisioning script. Installs Docker and gives only the `.env` user access to it. |
 | `increase-disk-size.sh` | Run only on request, after you enlarge the disk. Grows the partition and filesystem inside the VM to use the new space. |
+| `bug-fixes.ps1` | Windows-only fix for the Vagrant VMware Utility with VMware Workstation 26.x. See Troubleshooting. |
 
 ## Prerequisites (once)
 
@@ -20,6 +23,12 @@ Run all commands in PowerShell from this folder.
    ```powershell
    vagrant plugin install vagrant-vmware-desktop
    ```
+5. Create `.env` in this folder with your user name and password:
+   ```
+   VM_USER=youruser
+   VM_PASS=yourpassword
+   ```
+   Every `vagrant` command reads this file, so they all fail if it is missing. Use one `KEY=value` per line, with no spaces or quotes around `=`.
 
 ## 1. Create a new VM
 
@@ -28,15 +37,25 @@ vagrant up --provider=vmware_desktop
 ```
 
 What happens:
-1. Vagrant downloads the box `bento/ubuntu-26.04` (first time only).
-2. It creates the VM with the disk size, CPU and memory from the `Vagrantfile`.
-3. It boots the VM and runs `setup.sh`, then `setup-docker.sh`.
+1. Vagrant reads `VM_USER` and `VM_PASS` from `.env`.
+2. It downloads the box `bento/ubuntu-26.04` (first time only).
+3. It creates the VM with the name, disk size, CPU and memory from the `Vagrantfile`. It adds two network cards: NAT (Vagrant uses it for `vagrant ssh`) and bridged (puts the VM on your home network). Vagrant asks which Windows adapter to bridge to.
+4. It boots the VM and runs the provisioning scripts in this order:
+   1. `setup.sh`: static IP `192.168.1.200` and SSH.
+   2. `create-user.sh`: creates your user with sudo rights.
+   3. `setup-docker.sh`: installs Docker and adds your user to the `docker` group.
 
-Log in:
+Log in as your user (password from `.env`):
 ```powershell
-vagrant ssh
+ssh youruser@192.168.1.200
 ```
-Or use `ssh vagrant@192.168.10.200` once `setup.sh` has set the static IP.
+Or use `vagrant ssh`, which logs in as the built-in `vagrant` user with an SSH key. That user's password is `vagrant`. Change it with `passwd`, because the bridged network makes the VM reachable from your LAN.
+
+Check that your user has sudo and Docker access:
+```powershell
+vagrant ssh -c "id youruser"
+```
+The output should list the `sudo` and `docker` groups.
 
 ## 2. Start over from scratch
 
@@ -52,7 +71,9 @@ vagrant up --provider=vmware_desktop
 
 | Goal | Command | What it does |
 |---|---|---|
-| Re-run `setup.sh` and `setup-docker.sh` | `vagrant provision` | Runs the scripts again on the running VM. The scripts must be safe to run twice. |
+| Re-run all provisioning scripts | `vagrant provision` | Runs `setup.sh`, `create-user.sh` and `setup-docker.sh` again on the running VM. |
+| Re-run one script | `vagrant provision --provision-with create-user` | Runs only that script. The names are `setup`, `create-user`, `docker` and `resize-disk`. |
+| Change your user's password | Edit `VM_PASS` in `.env`, then `vagrant provision --provision-with create-user` | Sets the new password. |
 | Apply changed CPU, memory or network settings | `vagrant reload` | Restarts the VM and re-reads the `Vagrantfile`. |
 | Both of the above | `vagrant reload --provision` | Restarts, then re-runs the scripts. |
 | Start a stopped VM and run the scripts | `vagrant up --provision` | Boots the VM and provisions it. |
@@ -61,16 +82,21 @@ vagrant up --provider=vmware_desktop
 
 If `vagrant up` hangs or fails while `setup.sh` runs, that is usually the network change dropping Vagrant's SSH connection. Run `vagrant reload` to recover.
 
+`setup-docker.sh` stops early if Docker is already installed, and the early stop skips the `docker` group step. If you change `VM_USER` after the first run, add the new user by hand: `vagrant ssh -c "sudo usermod -aG docker newuser"`.
+
+Changing `VM_USER` does not rename or remove the old user. `create-user.sh` creates the new user and leaves the old one in place.
+
 ## 4. Increase the disk size
 
 Growing a disk is two jobs: enlarge the virtual disk on the host, then grow the partition and filesystem inside the VM. Vagrant only does the first job. The second is always done by `increase-disk-size.sh`.
 
 ### Option 1: Change the size in the `Vagrantfile` (simplest)
 
-1. Edit the size in the `Vagrantfile`, for example from `"50GB"` to `"100GB"`:
+1. Edit the size in the `Vagrantfile`, for example from 50 GB to 100 GB:
    ```ruby
-   config.vm.disk :disk, size: "100GB", primary: true
+   config.vm.disk :disk, size: 100 * 1024**3, primary: true
    ```
+   Write the size as a number of bytes, as shown. The VMware plugin (3.0.5) crashes with `comparison of String with Integer failed` if you write a string like `"100GB"`.
 2. Apply it. The VMware provider only applies disk changes on a reload:
    ```powershell
    vagrant reload
@@ -83,6 +109,7 @@ Growing a disk is two jobs: enlarge the virtual disk on the host, then grow the 
 
 Notes:
 - Vagrant can only make a disk bigger. Setting a smaller size does not shrink it.
+- The `bento/ubuntu-26.04` box ships with a 64 GB disk. The `Vagrantfile` asks for 50 GB, which is smaller, so Vagrant keeps 64 GB. Only sizes above 64 GB change anything. The disk is not preallocated, so it only uses host space for data actually written.
 - Vagrant's VMware disk resize can fail on some boxes (for example NVMe disks) or with snapshots present. If `vagrant reload` errors on the disk, use Option 2.
 - Without step 3, the `Vagrantfile` change enlarges the disk but `df -h /` still shows the old size.
 
@@ -101,7 +128,7 @@ Use this if Option 1 fails. Step A enlarges the disk, Step B grows the partition
    - In the VMware GUI: Settings > Hard Disk > Expand.
    - From the command line (change the path to your `.vmdk`):
      ```powershell
-     & "C:\Program Files (x86)\VMware\VMware Workstation\vmware-vdiskmanager.exe" -x 100GB "C:\path\to\disk.vmdk"
+     & "C:\Program Files\VMware\VMware Workstation\vmware-vdiskmanager.exe" -x 100GB "C:\path\to\disk.vmdk"
      ```
      `-x` sets the new total size, not the amount to add.
 4. Update `config.vm.disk ... size:` in the `Vagrantfile` to the same value, so the file matches reality.
@@ -125,7 +152,7 @@ vagrant provision --provision-with resize-disk
 ```
 
 - `vagrant up` starts the VM (skip it if the VM is already running).
-- `--provision-with resize-disk` runs only this script and skips `setup.sh` and `setup-docker.sh`.
+- `--provision-with resize-disk` runs only this script and skips the other provisioning scripts.
 
 Other ways to run it:
 
@@ -198,10 +225,25 @@ Use this only if you don't want to run the script.
 ## What `setup.sh` does, step by step
 
 1. Disables cloud-init and removes its netplan file, so cloud-init can't overwrite the network settings.
-2. Finds the second network interface (the bridged adapter) by name.
-3. Writes `/etc/netplan/01-static.yaml` with the static IP `192.168.10.200/24`, gateway `192.168.10.1`, and DNS servers `8.8.8.8` and `1.1.1.1`. Change these to match your network.
+2. Finds the second network interface (the bridged adapter, usually `eth1`) by name. The first one (`eth0`) is the NAT adapter that Vagrant uses.
+3. Writes `/etc/netplan/99-static.yaml` with the static IP `192.168.1.200/24`, gateway `192.168.1.1`, and DNS servers `8.8.8.8` and `1.1.1.1`. Change these to match your network, and pick an IP outside your router's DHCP range.
+   - The file is named `99-*` on purpose. Vagrant writes `/etc/netplan/50-vagrant.yaml` on every boot, and that file turns DHCP on for the bridged adapter. Netplan reads files in name order and later files win, so `99-static.yaml` overrides it.
+   - It also deletes the old `01-static.yaml` from earlier versions of this script.
 4. Applies the network config with `netplan apply`.
 5. Installs `openssh-server` and enables it at boot.
+
+## What `create-user.sh` does
+
+1. Creates `VM_USER` with a home folder, the bash shell and membership of the `sudo` group. It skips this step if the user already exists, which also means an existing user is not added to `sudo`.
+2. Sets the user's password to `VM_PASS`. This runs every time, so editing `.env` and re-provisioning changes the password.
+3. Turns on SSH password login (`/etc/ssh/sshd_config.d/60-password-auth.conf`) and restarts SSH.
+
+## What `setup-docker.sh` does
+
+1. Stops early if Docker is already installed.
+2. Adds Docker's official apt repository and installs Docker Engine, the CLI, containerd, and the Buildx and Compose plugins.
+3. Starts Docker and enables it at boot.
+4. Adds `VM_USER`, and only that user, to the `docker` group, so it can run `docker` without `sudo`. This takes effect at the user's next login.
 
 ## Troubleshooting (VMware on Windows)
 
